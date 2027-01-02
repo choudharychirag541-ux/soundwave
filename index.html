@@ -1958,7 +1958,7 @@ img { max-width: 100%; }
         <input id="p-bar" type="range" min="0" max="30" value="0" step="0.1" oninput="seek(this.value)"/>
         <span class="prog-time" id="p-dur">0:30</span>
       </div>
-      <div class="p-note">30-sec iTunes preview · Full Song ke liye tap karo</div>
+     <div class="p-note">Full HD Audio · Background play enabled</div>
     </div>
 
     <!-- RIGHT: Volume + Download -->
@@ -2009,6 +2009,64 @@ img { max-width: 100%; }
 <div id="plMiniMenu" class="pl-mini-menu" style="display:none"></div>
 
 <script>
+  // ── JIOSAAVN FULL-AUDIO ADAPTER ───────────────────────
+const SAAVN_MIRRORS = [
+  'https://saavn.dev/api/search/songs',
+  'https://saavn.sumit.co/api/search/songs',
+  'https://jiosaavn-api-privatecvc2.vercel.app/search/songs'
+];
+
+function decodeHTML(str) {
+  if (!str) return '';
+  const txt = document.createElement('textarea');
+  txt.innerHTML = str;
+  return txt.value;
+}
+
+function normalizeSaavnTrack(s) {
+  const dlList = s.downloadUrl || [];
+  const bestAudio =
+    dlList.find(d => d.quality === '320kbps') ||
+    dlList.find(d => d.quality === '160kbps') ||
+    dlList[dlList.length - 1];
+  const audioUrl = bestAudio?.url || bestAudio?.link || '';
+  if (!audioUrl) return null;
+
+  const imgList = s.image || [];
+  const bestImg = imgList[imgList.length - 1];
+  const artUrl = bestImg?.url || bestImg?.link || '';
+
+  const artistName = s.artists?.primary?.length
+    ? s.artists.primary.map(a => decodeHTML(a.name)).join(', ')
+    : decodeHTML(s.primaryArtists || 'Unknown Artist');
+
+  return {
+    trackId: s.id,
+    trackName: decodeHTML(s.name || 'Untitled'),
+    artistName,
+    artworkUrl100: artUrl,
+    previewUrl: audioUrl,
+    primaryGenreName: s.language ? s.language.charAt(0).toUpperCase() + s.language.slice(1) : 'Music',
+    collectionName: decodeHTML(s.album?.name || 'SoundWave'),
+    duration: parseInt(s.duration, 10) || 180,
+    releaseDate: s.releaseDate || (s.year ? `${s.year}-01-01` : ''),
+    trackCount: parseInt(s.playCount, 10) || 0
+  };
+}
+
+async function saavnSearch(query, limit = 20) {
+  for (const base of SAAVN_MIRRORS) {
+    try {
+      const res = await fetch(`${base}?query=${encodeURIComponent(query)}&limit=${limit}`);
+      if (!res.ok) continue;
+      const json = await res.json();
+      const raw = json?.data?.results || json?.results || [];
+      const tracks = raw.map(normalizeSaavnTrack).filter(Boolean);
+      if (tracks.length) return tracks;
+    } catch (e) {}
+  }
+  return [];
+}
 // ── DATA ──────────────────────────────────────────────
 const MOODS={
   trending:{label:'🔥 Trending Now',q:['trending india 2025','viral bollywood 2025','top hindi songs 2025','AP Dhillon 2025','latest Arijit Singh 2025','new Bollywood hits 2025','trending punjabi 2025','viral english 2025']},
@@ -2357,9 +2415,8 @@ function playAllLiked(){
 // ── REELS ─────────────────────────────────────────────
 async function loadReels(){
   try{
-    const shuffledQ=[...REEL_Q].sort(()=>Math.random()-.5);
-    const ps=shuffledQ.map(q=>fetch(`https://itunes.apple.com/search?term=${encodeURIComponent(q)}&media=music&entity=song&limit=2&country=IN`).then(r=>r.json()).then(d=>d.results||[]).catch(()=>[]));
-    const all=await Promise.all(ps);
+    const shuffledQ=[...REEL_Q].sort(()=>Math.random()-.5).slice(0,10);
+    const all=await Promise.all(shuffledQ.map(q=>saavnSearch(q,2)));
     const seen=new Set();reels=[];
     all.forEach(a=>a.forEach(t=>{if(t.previewUrl&&!seen.has(t.trackId)){seen.add(t.trackId);reels.push(t);}}));
     reels=reels.sort(()=>Math.random()-.5);
@@ -2400,14 +2457,8 @@ function hlMatch(text,query){
 async function fetchLiveSug(q){
   if(sugCache.has(q))return sugCache.get(q);
   try{
-    // iTunes search — songs + artists dono in India
-    const [songRes,artistRes]=await Promise.all([
-      fetch(`https://itunes.apple.com/search?term=${encodeURIComponent(q)}&media=music&entity=song&limit=5&country=IN&lang=en_us`)
-        .then(r=>r.json()).catch(()=>({results:[]})),
-      fetch(`https://itunes.apple.com/search?term=${encodeURIComponent(q)}&media=music&entity=musicArtist&limit=4&country=IN`)
-        .then(r=>r.json()).catch(()=>({results:[]}))
-    ]);
-    const data={songs:songRes.results||[],artists:artistRes.results||[]};
+    const songs=await saavnSearch(q,6);
+    const data={songs,artists:[]};
     sugCache.set(q,data);
     return data;
   }catch{return{songs:[],artists:[]};}
@@ -2764,14 +2815,12 @@ function sbAddCurrent(id,btn){
 async function doSearch(oq,lbl,isArtist=false){
   const q=oq||document.getElementById('sInput').value.trim();
   if(!q)return;
-  // Context track karo (For You ke liye)
   if(!oq){lastSearchQ=q;lastMoodKey='';lastMoodLabel='';curArtistName='';artistAllTracks=[];}
   if(!isArtist){curArtistName='';artistAllTracks=[];}
   hideSug();stat('<span class="spin"></span> Gaane dhoondh raha hoon...');
   document.getElementById('results').innerHTML='';hideSecRow();
   try{
-    const d=await fetch(`https://itunes.apple.com/search?term=${encodeURIComponent(q)}&media=music&entity=song&limit=40&country=IN`).then(r=>r.json());
-    tracks=d.results.filter(t=>t.previewUrl);
+    tracks=await saavnSearch(q,30);
     if(isArtist){artistAllTracks=[...tracks];}
     shOrd=shuffle([...tracks.keys()]);
     showTracks(lbl||q,isArtist);
@@ -2780,13 +2829,12 @@ async function doSearch(oq,lbl,isArtist=false){
 async function moodS(chip){
   clearChips();chip.classList.add('on');
   const m=MOODS[chip.dataset.m];
-  // Context track karo (For You ke liye)
   lastMoodKey=chip.dataset.m;lastMoodLabel=m.label;lastSearchQ='';
   stat('<span class="spin"></span> Alag-alag singers ke gaane la raha hoon...');
   document.getElementById('results').innerHTML='';
   document.getElementById('sInput').value='';hideSug();hideSecRow();
   try{
-    const ps=m.q.map(q=>fetch(`https://itunes.apple.com/search?term=${encodeURIComponent(q)}&media=music&entity=song&limit=8&country=IN`).then(r=>r.json()).then(d=>d.results||[]).catch(()=>[]));
+    const ps=m.q.map(q=>saavnSearch(q,6));
     const all=await Promise.all(ps);
     const seen=new Set();let merged=[];
     all.forEach(a=>a.forEach(t=>{if(t.previewUrl&&!seen.has(t.trackId)){seen.add(t.trackId);merged.push(t);}}));
@@ -3025,8 +3073,8 @@ aud.addEventListener('timeupdate',()=>{
   bar.style.setProperty('--progress',pct+'%');
   document.getElementById('p-cur').textContent=fmt(cur);
   // Lock screen seekbar update
-  if('mediaSession' in navigator&&navigator.mediaSession.metadata){
-    try{navigator.mediaSession.setPositionState({duration:dur,position:cur,playbackRate:1});}catch(e){}
+ if('mediaSession' in navigator&&navigator.mediaSession.metadata&&isFinite(aud.duration)&&aud.duration>0){
+    try{navigator.mediaSession.setPositionState({duration:aud.duration,position:Math.min(cur,aud.duration),playbackRate:1});}catch(e){}
   }
   // PROACTIVE SWITCH — ended ka wait nahi, 0.4s pehle next load karo
   // Isse audio session kabhi dead nahi hoti — lock screen pe bhi lagataar bajta hai
@@ -3080,7 +3128,7 @@ function setMediaSession(t){
   // Position state — lock screen seekbar ke liye
   try{
     navigator.mediaSession.setPositionState({
-      duration:30,position:0,playbackRate:1
+     duration:t.duration||180,position:0,playbackRate:1
     });
   }catch(e){}
 }
@@ -3279,12 +3327,7 @@ async function rmLoadMore(initial=false){
         rmQIdx=0;
       }
     }
-    const results=await Promise.all(
-      queries.map(q=>
-        fetch(`https://itunes.apple.com/search?term=${encodeURIComponent(q)}&media=music&entity=song&limit=6&country=IN`)
-          .then(r=>r.json()).then(d=>d.results||[]).catch(()=>[])
-      )
-    );
+    const results=await Promise.all(queries.map(q=>saavnSearch(q,6)));
     const newTracks=[];
     results.forEach(arr=>arr.forEach(t=>{
       if(t.previewUrl && !rmSeen.has(t.trackId)){
@@ -3415,15 +3458,14 @@ function rmActivate(idx){
     }
   }
 }
-
-async function rmLoadByLike(t){
-  // When a liked song is playing, fetch similar ones
+liked song is playing, fetch similar ones
   try{
     const q=`${t.artistName} ${t.primaryGenreName||''}`;
-    const res=await fetch(`https://itunes.apple.com/search?term=${encodeURIComponent(q)}&media=music&entity=song&limit=8&country=IN`)
-      .then(r=>r.json()).then(d=>d.results||[]).catch(()=>[]);
-    res.forEach(x=>{
-      if(x.previewUrl && !rmSeen.has(x.trackId)){
+    
+    res.forEach(x=>{const res=await saavnSearch(q,8);
+     
+async function rmLoadByLike(t){
+  // When a  if(x.previewUrl && !rmSeen.has(x.trackId)){
         rmSeen.add(x.trackId);
         rmFeed.push(x);
         rmBuildCard(x, rmFeed.length-1, false);
